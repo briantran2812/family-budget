@@ -616,7 +616,7 @@ Object.assign(tests, {
       assert.deepEqual([e.amount, e.desc, e.account, e.small], [amount, desc, account, undefined], text);
     }
     assert.deepEqual(JSON.parse(JSON.stringify(ctx.parseEntry_('45 phở'))), {small: 45, desc: 'Phở', account: '', day: '2026-11-05'});
-    for (const none of ['phở 45k', 'đón con chưa?', '0 phở', '', '10h đón con', '1.5 phở']) assert.equal(ctx.parseEntry_(none), null, none);
+    for (const none of ['đón con chưa?', '0 phở', '', '10h đón con', '1.5 phở']) assert.equal(ctx.parseEntry_(none), null, none);
     assert.equal(ctx.parseEntry_('70000000000 x').tooBig, true);
   },
   telegram_payment_words() {
@@ -732,7 +732,7 @@ Object.assign(tests, {
     const env = bot();
     assert.deepEqual(say(env, 'đón con chưa anh?'), []);
     assert.deepEqual(say(env, '/thang@OtherBot'), []);
-    const hint = 'Gõ số tiền rồi nội dung, ví dụ: 45k phở tm. /huongdan để xem thêm.';
+    const hint = 'Gõ số tiền rồi nội dung, ví dụ: 45k phở tm; khoản thu: thu 15tr lương. /huongdan để xem thêm.';
     assert.equal(only1(say(env, '@SoNhaMinhBot giúp với'), 'sendMessage').params.text, hint);
     assert.equal(only1(say(env, 'sao vậy', {reply: {message_id: 3, from: {id: 999, is_bot: true}}}), 'sendMessage').params.text, hint);
     assert.match(only1(say(env, '@SoNhaMinhBot 45k phở'), 'sendMessage').params.text, /^45\.000 ₫ · Phở/);
@@ -892,7 +892,7 @@ Object.assign(tests, {
     poll(env);
     assert.equal(gets().at(-1).params.offset, offset);
     assert.equal(gets().at(-1).params.timeout, 0);
-    assert.deepEqual([...gets().at(-1).params.allowed_updates], ['message', 'callback_query']);
+    assert.deepEqual([...gets().at(-1).params.allowed_updates], ['message', 'edited_message', 'callback_query']);
     env.lock.userHeld = true;  // the previous minute's run is still going
     const before = env.tg.calls.length;
     env.ctx.pollTelegram();
@@ -1386,6 +1386,85 @@ Object.assign(tests, {
     pushRules(env, RULES, 'MacBook Lan', {rows: [['2026-11-05', 'Chi', 250000, 'Nhà sách', 'Giáo dục', 'Tiền mặt', 'Nhập tay', 'Có', 'MacBook Lan', 7]]});
     const warn = only1(say(env, '250k ăn trưa tm'), 'sendMessage');
     assert.match(warn.params.text, /\n⚠️ Máy MacBook Lan đã ghi 250\.000 ₫ · Nhà sách\. Có trùng không\?$/);
+  },
+});
+
+// ---------------------------------------------------------------- Code.gs 7: income, the amount after words, edits
+
+Object.assign(tests, {
+  income_marker_and_amount_after_words() {
+    const {ctx} = load();
+    const pick = e => e && [e.amount, e.desc, e.account, !!e.income, !!e.loose];
+    const cases = {
+      'thu 15tr lương ck': [15000000, 'Lương', 'Chuyển khoản', true, false],
+      'Thu 71022000 lương Tháng 11': [71022000, 'Lương Tháng 11', '', true, false],
+      'thu nhập 2tr bán đồ cũ': [2000000, 'Bán đồ cũ', '', true, false],
+      '+2tr bán quần áo cũ tm': [2000000, 'Bán quần áo cũ', 'Tiền mặt', true, false],
+      'Lãnh lương 71022k T11': [71022000, 'Lãnh lương T11', '', false, true],
+      'lương: 10.000.000 ck': [10000000, 'Lương', 'Chuyển khoản', false, true],
+      'tiền nhà 2 triệu': [2000000, 'Tiền nhà', '', false, true],
+      'lương tháng 11 15tr': [15000000, 'Lương tháng 11', '', false, true],
+      'thu tiền nhà +5tr': [5000000, 'Tiền nhà', '', true, true],
+      'phở 45k': [45000, 'Phở', '', false, true]};
+    for (const [text, want] of Object.entries(cases)) assert.deepEqual(pick(ctx.parseEntry_(text)), want, text);
+    for (const none of ['thứ 7 đi chợ nhé', 'tháng 11 nhà mình đi 2 lần', 'mua 2 hộp sữa', 'thu', 'thu dọn nhà']) {
+      assert.equal(ctx.parseEntry_(none), null, none);
+    }
+  },
+  telegram_income_is_recorded_as_money_in() {
+    const env = bot();
+    pushRules(env);
+    say(env, '45k phở bò momo');
+    const ask = only1(say(env, 'thu 71022k lương tháng 11'), 'sendMessage');
+    assert.equal(ask.params.text, '71.022.000 ₫ · Lương tháng 11 · 💼 Lương — nhận vào đâu?', 'not into the wallet she paid from');
+    assert.equal(only1(tap(env, ask.message, press(ask, 'Chuyển khoản')), 'editMessageText').params.text,
+      '✓ Đã ghi khoản thu 71.022.000 ₫ · Lương tháng 11 · 💼 Lương · Chuyển khoản — Lan');
+    assert.equal(only1(say(env, '+2tr bán quần áo cũ'), 'sendMessage').params.text,
+      '✓ Đã ghi khoản thu 2.000.000 ₫ · Bán quần áo cũ · 💰 Thu nhập khác · Chuyển khoản — Lan', 'no expense keyword wins');
+    assert.match(only1(say(env, '30k phở bò'), 'sendMessage').params.text, /· Ví MoMo — Lan$/, 'expenses keep their own');
+    assert.deepEqual(JSON.parse(env.store.TG_PAY), {11: 'Ví MoMo', 'in:11': 'Chuyển khoản'});
+    assert.deepEqual(inbox(env).map(r => r[6]), ['🛒 Ăn uống & đi chợ', '💼 Lương', '💰 Thu nhập khác', '🛒 Ăn uống & đi chợ']);
+    const grid = only1(say(env, '500k mẹ cho', {from: HAO}), 'sendMessage');
+    const pay = only1(tap(env, grid.message, press(grid, 'Thu nhập khác'), HAO), 'editMessageText');
+    assert.equal(pay.params.text, '500.000 ₫ · Mẹ cho · 💰 Thu nhập khác — nhận vào đâu?', 'picked on the grid: asked too');
+  },
+  telegram_amount_after_words_asks_before_recording() {
+    const env = bot();
+    pushRules(env);
+    say(env, '15tr lương ck');
+    const ask = only1(say(env, 'Lãnh lương 71022k T11'), 'sendMessage');
+    assert.equal(ask.params.text, 'Ghi khoản thu 71.022.000 ₫ · Lãnh lương T11 · 💼 Lương · Chuyển khoản?');
+    assert.equal(inbox(env).length, 1, 'nothing written before the tap');
+    assert.equal(only1(tap(env, ask.message, press(ask, 'Ghi')), 'editMessageText').params.text,
+      '✓ Đã ghi khoản thu 71.022.000 ₫ · Lãnh lương T11 · 💼 Lương · Chuyển khoản — Lan');
+    const talk = only1(say(env, 'mai mua giúp em hộp sữa 300k nhé'), 'sendMessage');
+    assert.match(talk.params.text, /^300\.000 ₫ · Mai mua giúp em hộp sữa nhé — hạng mục\?$/);
+    tap(env, talk.message, press(talk, 'Huỷ'));
+    const no = only1(say(env, 'lương 15tr ck'), 'sendMessage');
+    assert.equal(only1(tap(env, no.message, press(no, 'Không')), 'editMessageText').params.text,
+      '✖️ Bỏ qua: 15.000.000 ₫ · Lương · 💼 Lương · Chuyển khoản');
+    assert.equal(inbox(env).length, 2);
+  },
+  telegram_an_edited_message_is_read_once() {
+    const env = bot();
+    pushRules(env);
+    const edit = (text, mid, date) => {
+      env.tg.updates.push({update_id: env.uid++, edited_message: {message_id: mid, from: LAN, chat: GROUP, date,
+        edit_date: Math.floor(Date.now() / 1000), text}});
+      return poll(env);
+    };
+    const sent = Math.floor(Date.now() / 1000);
+    say(env, 'Lãnh lương tháng 11');
+    const id = env.mid - 1;
+    assert.equal(only1(edit('15tr lương tháng 11 ck', id, sent), 'sendMessage').params.text,
+      '✓ Đã ghi khoản thu 15.000.000 ₫ · Lương tháng 11 · 💼 Lương · Chuyển khoản — Lan', 'passed over, then fixed');
+    assert.deepEqual(edit('16tr lương tháng 11 ck', id, sent), [], 'recorded already: an edit changes nothing');
+    assert.deepEqual(edit('/thang', id, sent), []);
+    say(env, 'chào cả nhà');
+    const old = env.mid - 1;
+    advance(6 * 3600e3);
+    assert.deepEqual(edit('45k phở bò tm', old, sent), [], 'too old to know whether it was recorded');
+    assert.equal(inbox(env).length, 1);
   },
 });
 

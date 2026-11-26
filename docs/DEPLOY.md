@@ -507,6 +507,17 @@ Nâng cấp (TEST trước, rồi PRODUCTION như mục E):
 3. Thử: `45k phở hôm qua` trong nhóm → "✓ Đã ghi … · 🗓 <hôm qua>"; phím tắt iPhone gõ mô tả `Gửi xe` → tin 📱 hiện
    trong nhóm.
 
+### H8. Code.gs bản 7: khoản thu qua Telegram
+
+App trên Mac không đổi (vẫn chỉ cần bản 2): bot ghi hạng mục 💼 Lương / 💰 Thu nhập khác, Mac đã ghi những hạng mục đó
+thành khoản thu. Nội dung: `CHANGELOG.md` mục Code.gs 7.
+
+1. Apps Script của sheet → xoá hết, dán `phone/Code.gs` → ⌘S. Thấy `var SCRIPT_VERSION = 7;`. Không xin thêm quyền.
+   Bot chạy theo lịch bằng code đã lưu, nên từ lúc này bot đã dùng bản mới.
+2. **Deploy → Manage deployments → ✏️ → Version: New version → Deploy** (không chọn New deployment, như H7).
+3. Thử trong nhóm: `thu 10k thử` → bot hỏi "nhận vào đâu?" (lần đầu) → chọn → "✓ Đã ghi khoản thu …" → bấm **↩️ Huỷ**.
+   `lương 10k thử` → "Ghi khoản thu 10.000 ₫ · Lương thử · 💼 Lương · …?" → **✖️ Không**.
+
 ### Số liệu báo cáo lấy từ đâu
 
 - Tab **Giao dịch** (bản sao app Mac đẩy lên) của **máy đẩy gần nhất**: mỗi lần đẩy, script ghi giờ đẩy và giờ máy đó

@@ -1,5 +1,16 @@
 # Changelog
 
+## Code.gs 7 — khoản thu qua Telegram (không cần cài lại app)
+
+- `thu 15tr lương ck`, `thu nhập 2tr …` hoặc `+2tr bán quần áo cũ`: ghi thành **khoản thu**. Chỉ xét từ khoá thu, không
+  khớp thì 💰 Thu nhập khác (trước đây `bán quần áo cũ` bị ghi thành chi 👗 Quần áo). Cách nhận tiền nhớ riêng với cách
+  trả, nên lương không bị ghi vào Ví MoMo vì lần trước trả cà phê bằng MoMo.
+- Số tiền đứng sau chữ (`Lãnh lương 71022k T11`, `lương: 10.000.000`): bot đọc được, nhưng hỏi **✓ Ghi / ✖️ Không**
+  trước khi ghi, vì câu như vậy có thể chỉ là nói chuyện trong nhóm. Chỉ nhận số có đơn vị (`k`, `tr`, `triệu`) hoặc viết
+  đủ (`71.022.000`), nên `tháng 11` không thành 11.000 ₫.
+- Tin **đã sửa** mà bot chưa ghi thì bot đọc lại như tin mới; tin đã ghi hoặc đã hỏi thì sửa không đổi gì.
+- Cài: `docs/DEPLOY.md` mục H8.
+
 ## 1.5.1 — không tính trùng, ngày chi
 
 Release note cho người dùng: `docs/RELEASE-NOTES-1.5.1.md`. Quy tắc chống trùng: `docs/DEDUPE.md`.

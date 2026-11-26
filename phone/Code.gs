@@ -24,9 +24,10 @@
 
 // Bump when the Mac app needs something new from this script; the app warns when the deployed copy is older
 // (phone_inbox.REQUIRED_SCRIPT_VERSION). Promote Code.gs test → production like the app itself.
-var SCRIPT_VERSION = 6;  // 3: tab "Email" (quetEmail) and a=emails; 4: Telegram bot, columns Kênh/Trạng thái;
+var SCRIPT_VERSION = 7;  // 3: tab "Email" (quetEmail) and a=emails; 4: Telegram bot, columns Kênh/Trạng thái;
                          // 5: keywords from the Mac (tab "Từ khoá"), fast bot replies while a conversation is active;
-                         // 6: column Ngày chi ("phở hôm qua"), duplicate warnings, iPhone entries posted to the group
+                         // 6: column Ngày chi ("phở hôm qua"), duplicate warnings, iPhone entries posted to the group;
+                         // 7: bot income ("thu 15tr", "+15tr"), the amount after words ("lãnh lương 15tr"), edited messages
 
 var SHEET = 'Hộp thư đến';
 var HEADERS = ['Mã', 'Thời gian', 'Số tiền', 'Mô tả', 'Trả bằng', 'Người nhập', 'Hạng mục', 'Kênh', 'Trạng thái',
@@ -106,7 +107,7 @@ function add_(p) {
   var when = parseDay_(String(p.d || ''), today_());
   var desc = when.text.slice(0, 300);
   var id = newId_(), by = String(p.n || '').trim(), cat = String(p.c || '').trim(), pay = String(p.t || '').trim();
-  appendInbox_([id, new Date(), amount, desc, pay, by, cat, 'iphone', '', when.day]);
+  appendInbox_([id, now_(), amount, desc, pay, by, cat, 'iphone', '', when.day]);
   var dup = twin_(id, amount, when.day, by, 'iphone');
   announce_(id, {a: amount, d: desc, t: pay, c: catFromLabel_(cat), by: by || 'iPhone', day: when.day}, dup);
   return text_('✓ Đã ghi ' + vnd_(amount) + (desc ? ' · ' + desc : '') + (cat ? ' · ' + cat : '') +
@@ -672,7 +673,7 @@ function poll_(quick) {
 /** Handles what getUpdates returns; the number of updates, or false when Telegram failed. */
 function fetchUpdates_(timeout) {
   var r = tg_('getUpdates', {offset: Number(props.getProperty('TG_OFFSET') || 0), timeout: timeout,
-                             allowed_updates: ['message', 'callback_query']});
+                             allowed_updates: ['message', 'edited_message', 'callback_query']});
   if (r.ok && r.result) {
     r.result.forEach(function (u) {
       try {
@@ -720,6 +721,7 @@ function longPoll_(start) {
 
 function handleUpdate_(u) {
   if (u.callback_query) return onButton_(u.callback_query);
+  if (u.edited_message) return onEdit_(u.edited_message);
   var m = u.message;
   if (!m || !m.chat || !m.from || m.from.is_bot) return;
   if (m.migrate_to_chat_id) return migrateChat_(m.chat.id, m.migrate_to_chat_id);  // a group became a supergroup
@@ -732,6 +734,18 @@ function handleUpdate_(u) {
   if (!chat) return stranger_(m.chat.id);
   if (cmd) return onCommand_(m, chat, cmd);
   if (!chat.text) { chat.text = true; saveChat_(chat); }  // privacy mode is off: /huongdan stops warning
+  onText_(m, text);
+}
+
+/**
+ * A message fixed after the bot passed over it is read as new. One the bot already asked about or recorded is left alone,
+ * and only while its pending entry can still be in the cache, so an old entry is never recorded twice.
+ */
+function onEdit_(m) {
+  if (!m.chat || !m.from || m.from.is_bot || !chat_(m.chat.id)) return;
+  var text = String(m.text || '').trim();
+  if (!text || command_(text) || Date.now() / 1000 - m.date > TG_PENDING_SECONDS - 600) return;
+  if (getPending_(m.chat.id, String(m.message_id))) return;
   onText_(m, text);
 }
 
@@ -767,6 +781,8 @@ function guide_(chat) {
     'Cách trả: tm (tiền mặt), ck (chuyển khoản), visa hoặc thẻ, momo. Không gõ thì bot dùng cách trả lần trước của bạn.',
     'Nội dung có từ khoá của app trên Mac (phở bò, đi chợ, lương…) thì bot ghi ngay; không thì hỏi hạng mục bằng nút. ' +
     '💼 Lương, 💰 Thu nhập khác ghi thành khoản thu. Gõ đủ số: "45" thì bot hỏi lại.',
+    '💰 Ghi khoản thu: thêm chữ thu hoặc dấu + ở đầu, ví dụ thu 15tr lương ck, +2tr bán đồ cũ. ' +
+    'Số tiền sau chữ (lãnh lương 15tr) cũng được, bot hỏi lại trước khi ghi.',
     'Chi hôm khác: thêm "hôm qua", "hôm kia" hoặc ngày, ví dụ 45k phở hôm qua, 500k học phí 01/11.',
     '✏️ Đổi hạng mục, 📅 Đổi ngày hoặc ↩️ Huỷ: bấm dưới tin "Đã ghi"; /huy huỷ khoản bạn ghi gần nhất (trong 24 giờ).',
     '⚠️ Hai người ghi cùng số tiền trong cùng ngày thì bot hỏi có trùng không: ai trả tiền thì người đó ghi.',
@@ -839,15 +855,48 @@ function stranger_(chatId) {
 
 /**
  * "45k phở tm hôm qua" → {amount: 45000, desc: 'Phở', account: 'Tiền mặt', day: yesterday}; "45 phở" → {small: 45, …};
- * null if no amount. `today` is "YYYY-MM-DD" in the sheet's zone.
+ * null if no amount. `today` is "YYYY-MM-DD" in the sheet's zone. "thu 15tr lương" or "+15tr" adds income: true;
+ * "lãnh lương 15tr" adds loose: true, as a message not starting with the amount may just be talk in the group.
  */
 function parseEntry_(text, today) {
-  var words = String(text || '').trim().split(/\s+/);
-  var raw = words.shift() || '';
-  if (!/^\d/.test(raw)) return null;
-  if (words.length && /^\d+([.,]\d+)?$/.test(raw) && /^(k|nghìn|nghin|ngàn|ngan|tr|triệu|trieu)$/i.test(words[0])) {
-    raw += words.shift();  // "2 triệu"
+  var words = String(text || '').normalize('NFC').trim().split(/\s+/);
+  var income = false;
+  if (words.length > 1 && /^thu:?$/i.test(words[0])) {  // only "thu" as typed: "thứ 7" is a day
+    income = true;
+    words.shift();
+    if (words.length > 1 && /^(nhập|nhap):?$/i.test(words[0])) words.shift();
   }
+  var at = /^\+?\d/.test(words[0] || '') ? 0 : amountAt_(words);
+  if (at < 0) return null;
+  var raw = words.splice(at, 1)[0];
+  if (raw.charAt(0) === '+') { income = true; raw = raw.slice(1); }
+  if (words.length > at && /^\d+([.,]\d+)?$/.test(raw) && AMOUNT_UNIT.test(words[at])) {
+    raw += words.splice(at, 1)[0];  // "2 triệu"
+  }
+  var e = entry_(raw, words, today);
+  if (e && income) e.income = true;
+  if (e && at > 0) e.loose = true;
+  return e;
+}
+
+var AMOUNT_UNIT = /^(k|nghìn|nghin|ngàn|ngan|tr|triệu|trieu)$/i;
+
+/**
+ * Where the amount is in "lãnh lương 71022k T11": the first word with a unit, or written in full ("71.022.000",
+ * "71022000"), so "tháng 11" or "2 hộp" is not money; -1 if none.
+ */
+function amountAt_(words) {
+  for (var i = 0; i < words.length; i++) {
+    var w = words[i].replace(/^\+/, '');
+    var unit = /^\d+([.,]\d+)?(k|nghìn|nghin|ngàn|ngan|tr\d{0,3}|triệu|trieu)(đ|₫)?$/i.test(w) ||
+        (/^\d+([.,]\d+)?$/.test(w) && i + 1 < words.length && AMOUNT_UNIT.test(words[i + 1]));
+    if (unit || /^(\d{1,3}([.,]\d{3})+|\d{4,})(đ|₫)?$/.test(w)) return i;
+  }
+  return -1;
+}
+
+/** The amount `raw` and the other `words`: the day and the payment word come off the end, the rest is the description. */
+function entry_(raw, words, today) {
   var when = parseDay_(words.join(' '), today || today_());
   words = when.text ? when.text.split(' ') : [];
   var account = '';
@@ -858,7 +907,7 @@ function parseEntry_(text, today) {
     words = words.slice(0, -n);
     return true;
   });
-  var desc = words.join(' ').replace(/^[-–:·,.\s]+/, '').slice(0, 300);
+  var desc = words.join(' ').replace(/^[-–:·,.\s]+/, '').replace(/[-–:·,\s]+$/, '').slice(0, 300);  // "lương: 15tr"
   desc = desc.charAt(0).toUpperCase() + desc.slice(1);
   if (/^\d{1,3}$/.test(raw)) {  // "45" could mean 45.000 ₫ or a typo: ask, never guess
     return +raw > 0 ? {small: +raw, desc: desc, account: account, day: when.day} : null;
@@ -921,32 +970,42 @@ function onText_(m, text) {
   if (bot.username) text = text.replace(new RegExp('@' + bot.username, 'ig'), ' ').trim();
   var e = parseEntry_(text);
   if (!e) {
-    if (addressed_(m, bot)) reply_(m, 'Gõ số tiền rồi nội dung, ví dụ: 45k phở tm. /huongdan để xem thêm.');
+    if (addressed_(m, bot)) {
+      reply_(m, 'Gõ số tiền rồi nội dung, ví dụ: 45k phở tm; khoản thu: thu 15tr lương. /huongdan để xem thêm.');
+    }
     return;
   }
   if (e.tooBig) return reply_(m, '✗ ' + vnd_(e.amount) + ' quá lớn — kiểm tra lại số 0.');
-  var p = {a: e.amount || e.small, d: e.desc, t: e.account || lastPay_(m.from.id), small: !!e.small,
-           by: m.from.first_name || '', uid: m.from.id, day: e.day};
+  var p = {a: e.amount || e.small, d: e.desc, t: e.account, small: !!e.small, by: m.from.first_name || '',
+           uid: m.from.id, day: e.day};
   if (p.day === today_()) delete p.day;
-  var c = autoCat_(p.d);
+  var c = autoCat_(p.d, e.income);
   if (c !== null) p.c = c;
+  if (e.account) p.pw = true;  // typed, so a category picked later keeps it
+  else p.t = lastPay_(m.from.id, isIncome_(p.c));
   var key = String(m.message_id);
   var last = jsonProp_('TG_LAST_' + m.from.id, null);
   if (!p.small && last && last.sig === sig_(p) && Date.now() - last.at < TG_RESEND_MS) {
     p.again = last.text;  // sent twice while the bot was slow to answer: ask before counting it twice
   }
-  if (!p.small && !p.again && p.c !== undefined && p.t) return record_(m.chat.id, null, key, p, m.message_id);
+  if (!p.small && !p.again && p.c !== undefined && p.t) {
+    if (!e.loose) return record_(m.chat.id, null, key, p, m.message_id);
+    p.ask = true;
+  }
   putPending_(m.chat.id, key, p);
   var ask = step_(p, key);
   send_(m.chat.id, ask.text, ask.keyboard, m.message_id);
 }
 
-/** The Mac's keyword match: an expense category first, so "ăn trưa công ty" is not read as salary; null if none. */
-function autoCat_(desc) {
-  if (!desc) return null;
-  var rules = rules_();
-  var hit = categorize_(desc, 'expense', rules) || categorize_(desc, 'income', rules);
-  if (!hit) return null;
+/**
+ * The Mac's keyword match: an expense category first, so "ăn trưa công ty" is not read as salary; null if none.
+ * With `income` ("thu 2tr bán quần áo cũ") only income keywords count, and 💰 Thu nhập khác is the fallback.
+ */
+function autoCat_(desc, income) {
+  var rules = desc ? rules_() : [];
+  var hit = income ? categorize_(desc, 'income', rules)
+      : desc ? categorize_(desc, 'expense', rules) || categorize_(desc, 'income', rules) : null;
+  if (!hit) return income ? catIndex_('Thu nhập khác') : null;
   var i = catIndex_(hit[1]);
   return i >= 0 ? i : {n: hit[1], i: hit[0], k: hit[2]};
 }
@@ -957,8 +1016,13 @@ function catIndex_(name) {
   return -1;
 }
 
-function lastPay_(uid) {
-  return jsonProp_('TG_PAY', {})[uid] || '';
+/** How `uid` last paid, or for `income` where money last came in: salary is not paid into the wallet coffee came from. */
+function lastPay_(uid, income) {
+  return jsonProp_('TG_PAY', {})[payKey_(uid, income)] || '';
+}
+
+function payKey_(uid, income) {
+  return (income ? 'in:' : '') + uid;
 }
 
 function addressed_(m, bot) {
@@ -973,6 +1037,10 @@ function step_(p, key) {
   if (p.again) {
     return {text: 'Bạn vừa ghi ' + p.again + '. Ghi thêm một khoản nữa?',
             keyboard: [[button_('➕ Vẫn ghi', 'f|' + key), button_('✖️ Không', 'x|' + key)]]};
+  }
+  if (p.ask && p.c !== undefined && p.t) {
+    return {text: 'Ghi ' + (isIncome_(p.c) ? 'khoản thu ' : '') + summary_(p) + '?',
+            keyboard: [[button_('✓ Ghi', 'f|' + key), button_('✖️ Không', 'x|' + key)]]};
   }
   if (p.small) {
     return {text: 'Ý bạn là ' + vnd_(p.a * 1000) + '? Lần sau gõ đủ số, ví dụ ' + p.a + 'k.',
@@ -1061,11 +1129,14 @@ function onButton_(q) {
     putPending_(chatId, key, {skipped: true});
     return edit_(chatId, msgId, '✖️ Bỏ qua: ' + summary_(p));
   }
-  if (part[0] === 'f') delete p.again;
+  if (part[0] === 'f') { delete p.again; delete p.ask; }
   if (part[0] === 'k' && p.small) { p.a *= 1000; p.small = false; }
-  if (part[0] === 'c' && !p.small) p.c = part[2] === 'a' ? 'a' : Math.min(Math.max(+part[2] || 0, 0), CATS.length - 1);
-  if (part[0] === 'p' && !p.small) p.t = ACCOUNTS[+part[2]] || ACCOUNTS[0];
-  if (p.again || p.small || p.c === undefined || !p.t) {
+  if (part[0] === 'c' && !p.small) {
+    p.c = part[2] === 'a' ? 'a' : Math.min(Math.max(+part[2] || 0, 0), CATS.length - 1);
+    if (!p.pw) p.t = lastPay_(p.uid, isIncome_(p.c));
+  }
+  if (part[0] === 'p' && !p.small) { p.t = ACCOUNTS[+part[2]] || ACCOUNTS[0]; p.pw = true; }
+  if (p.again || p.ask || p.small || p.c === undefined || !p.t) {
     putPending_(chatId, key, p);
     var ask = step_(p, key);
     return edit_(chatId, msgId, ask.text, ask.keyboard);
@@ -1083,9 +1154,9 @@ function record_(chatId, msgId, key, p, replyTo) {
   appendInbox_([id, now_(), p.a, p.d, p.t, 'Telegram · ' + p.by, catLabel_(p.c), 'telegram', '', day]);
   putPending_(chatId, key, {done: id});
   var dup = twin_(id, p.a, day, 'Telegram · ' + p.by, 'telegram');
-  var pay = jsonProp_('TG_PAY', {});
-  if (pay[p.uid] !== p.t) {
-    pay[p.uid] = p.t;
+  var pay = jsonProp_('TG_PAY', {}), payKey = payKey_(p.uid, isIncome_(p.c));
+  if (pay[payKey] !== p.t) {
+    pay[payKey] = p.t;
     setJson_('TG_PAY', pay);
   }
   var text = doneText_(p) + warning_(p.c) + (dup ? '\n' + dupText_(dup, p.a) : '');
